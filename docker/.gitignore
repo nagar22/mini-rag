@@ -1,2 +1,2 @@
-mongodb
-.env
+env/
+minirag/alembic.ini

@@ -11,3 +11,14 @@ pydantic-mongo>=2.3.0
 openai == 2.53.0
 cohere ==7.0.8
 qdrant-client ==1.19.0
+SQLAlchemy ==2.0.52
+asyncpg>=0.29.0
+alembic ==1.19.1
+psycopg2==2.9.12
+pgvector ==0.5.0
+nltk ==3.10.3
+# Monitoring and metrics
+prometheus-client==0.26.0
+starlette-exporter==0.24.0
+# Health checks
+fastapi-health==0.4.0

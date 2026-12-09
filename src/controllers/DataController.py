@@ -13,10 +13,18 @@ class DataController(BaseController):
 
     def validate_uploaded_file(self, file: UploadFile):
 
-        if file.content_type not in self.app_settings.FILE_ALLOWED_TYPES:
+        # دعم التحقق من الـ MIME Type أو امتداد الملف (.pdf) لتفادي مشاكل Postman
+        allowed_types = self.app_settings.FILE_ALLOWED_TYPES
+        if isinstance(allowed_types, str):
+            allowed_types = [allowed_types]
+
+        is_allowed_mime = file.content_type in allowed_types or file.content_type == "application/octet-stream"
+        is_pdf_fallback = file.filename.lower().endswith(".pdf")
+
+        if not (is_allowed_mime or is_pdf_fallback):
             return False, ResponseSignal.FILE_TYPE_NOT_SUPPORTED.value
 
-        if file.size > self.app_settings.FILE_MAX_SIZE * self.size_scale:
+        if file.size and file.size > self.app_settings.FILE_MAX_SIZE * self.size_scale:
             return False, ResponseSignal.FILE_SIZE_EXCEEDED.value
 
         return True, ResponseSignal.FILE_VALIDATED_SUCCESS.value
@@ -53,5 +61,3 @@ class DataController(BaseController):
         cleaned_file_name = cleaned_file_name.replace(" ", "_")
 
         return cleaned_file_name
-
-

@@ -7,53 +7,50 @@ from models.db_schemes import RetrievedDocument
 
 class QdrantDBProvider(VectorDBInterface):
 
-    def __init__(self, db_path: str, distance_method: str):
+    def __init__(self, db_client: str, default_vector_size: int = 786,
+                                     distance_method: str = None, index_threshold: int=100):
+
         self.client = None
-        self.db_path = db_path
+        self.db_client = db_client
         self.distance_method = None
+        self.default_vector_size = default_vector_size
 
         if distance_method == DistanceMethodEnums.COSINE.value:
             self.distance_method = models.Distance.COSINE
         elif distance_method == DistanceMethodEnums.DOT.value:
             self.distance_method = models.Distance.DOT
 
-        self.logger = logging.getLogger(__name__)
+        self.logger = logging.getLogger('uvicorn')
 
-    def connect(self):
-        if self.db_path and self.db_path.startswith("http"):
-            self.client = QdrantClient(url=self.db_path, check_compatibility=False)
-        elif self.db_path and ":" in self.db_path and not self.db_path.startswith("/"):
-            self.client = QdrantClient(url=f"http://{self.db_path}", check_compatibility=False)
-        else:
-            try:
-                self.client = QdrantClient(url="http://localhost:6333", check_compatibility=False)
-                self.client.get_collections()
-            except Exception:
-                self.client = QdrantClient(path=self.db_path, check_compatibility=False)
+    async def connect(self):
+        self.client = QdrantClient(path=self.db_client)
 
-    def disconnect(self):
+    async def disconnect(self):
         self.client = None
 
-    def is_collection_existed(self, collection_name: str) -> bool:
+    async def is_collection_existed(self, collection_name: str) -> bool:
         return self.client.collection_exists(collection_name=collection_name)
     
-    def list_all_collections(self) -> List:
+    async def list_all_collections(self) -> List:
         return self.client.get_collections()
     
     def get_collection_info(self, collection_name: str) -> dict:
         return self.client.get_collection(collection_name=collection_name)
     
-    def delete_collection(self, collection_name: str):
+    async def delete_collection(self, collection_name: str):
         if self.is_collection_existed(collection_name):
+            self.logger.info(f"Deleting collection: {collection_name}")
             return self.client.delete_collection(collection_name=collection_name)
         
-    def create_collection(self, collection_name: str, 
+    async def create_collection(self, collection_name: str, 
                                 embedding_size: int,
                                 do_reset: bool = False):
         if do_reset:
             _ = self.delete_collection(collection_name=collection_name)
         
         if not self.is_collection_existed(collection_name):
+            self.logger.info(f"Creating new Qdrant collection: {collection_name}")
+            
             _ = self.client.create_collection(
                 collection_name=collection_name,
                 vectors_config=models.VectorParams(
@@ -61,11 +58,12 @@ class QdrantDBProvider(VectorDBInterface):
                     distance=self.distance_method
                 )
             )
+
             return True
         
         return False
     
-    def insert_one(self, collection_name: str, text: str, vector: list,
+    async def insert_one(self, collection_name: str, text: str, vector: list,
                          metadata: dict = None, 
                          record_id: str = None):
         
@@ -74,23 +72,25 @@ class QdrantDBProvider(VectorDBInterface):
             return False
         
         try:
-            point = models.PointStruct(
-                id=record_id if record_id is not None else 0,
-                vector=vector,
-                payload={"text": text, "metadata": metadata}
-            )
-            self.client.upsert(
+            _ = self.client.upload_records(
                 collection_name=collection_name,
-                points=[point],
-                wait=True
+                records=[
+                    models.Record(
+                        id=[record_id],
+                        vector=vector,
+                        payload={
+                            "text": text, "metadata": metadata
+                        }
+                    )
+                ]
             )
         except Exception as e:
-            self.logger.error(f"Error while inserting record: {e}")
+            self.logger.error(f"Error while inserting batch: {e}")
             return False
 
         return True
     
-    def insert_many(self, collection_name: str, texts: list, 
+    async def insert_many(self, collection_name: str, texts: list, 
                           vectors: list, metadata: list = None, 
                           record_ids: list = None, batch_size: int = 50):
         
@@ -108,23 +108,22 @@ class QdrantDBProvider(VectorDBInterface):
             batch_metadata = metadata[i:batch_end]
             batch_record_ids = record_ids[i:batch_end]
 
-            points = [
-                models.PointStruct(
+            batch_records = [
+                models.Record(
                     id=batch_record_ids[x],
                     vector=batch_vectors[x],
                     payload={
-                        "text": batch_texts[x], 
-                        "metadata": batch_metadata[x]
+                        "text": batch_texts[x], "metadata": batch_metadata[x]
                     }
                 )
+
                 for x in range(len(batch_texts))
             ]
 
             try:
-                self.client.upsert(
+                _ = self.client.upload_records(
                     collection_name=collection_name,
-                    points=points,
-                    wait=True
+                    records=batch_records,
                 )
             except Exception as e:
                 self.logger.error(f"Error while inserting batch: {e}")
@@ -132,32 +131,21 @@ class QdrantDBProvider(VectorDBInterface):
 
         return True
         
-    def search_by_vector(self, collection_name: str, vector: list, limit: int = 5):
-        try:
-            response = self.client.query_points(
-                collection_name=collection_name,
-                query=vector,
-                limit=limit
-            )
-            results = response.points
+    async def search_by_vector(self, collection_name: str, vector: list, limit: int = 5):
 
-            if not results:
-                return []
+        results = self.client.search(
+            collection_name=collection_name,
+            query_vector=vector,
+            limit=limit
+        )
 
-            retrieved_docs = []
-            for result in results:
-                payload = result.payload or {}
-                text_content = payload.get("text", "")
-                
-                retrieved_docs.append(
-                    RetrievedDocument(
-                        score=result.score,
-                        text=text_content
-                    )
-                )
-
-            return retrieved_docs
-
-        except Exception as e:
-            self.logger.error(f"Error while searching vector DB: {e}")
+        if not results or len(results) == 0:
             return None
+        
+        return [
+            RetrievedDocument(**{
+                "score": result.score,
+                "text": result.payload["text"],
+            })
+            for result in results
+        ]
